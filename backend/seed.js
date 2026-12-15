@@ -1,7 +1,7 @@
 import { readDb, writeDb } from './db.js';
 
 export async function seedDatabase() {
-  const db = readDb();
+  const db = await readDb();
 
   // Never overwrite existing portfolio data. This command only initializes an empty database.
   const hasExistingContent = (db.admin_users || []).length || (db.projects || []).length ||
@@ -272,7 +272,7 @@ I believe good design—whether a building blueprint or a web interface—should
     }
   ];
 
-  writeDb(db);
+  await writeDb(db);
   console.log('Initial portfolio content created. Create an admin separately with: npm run admin:create');
   return true;
 }

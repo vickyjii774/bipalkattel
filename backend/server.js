@@ -7,7 +7,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { readDb, writeDb, generateId, DATA_DIR } from './db.js';
+import { readDb, writeDb, generateId, DATA_DIR, getPool, isPostgresEnabled } from './db.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -77,16 +77,9 @@ app.use('/uploads', express.static(UPLOADS_DIR, {
   setHeaders: (res) => res.setHeader('X-Content-Type-Options', 'nosniff')
 }));
 
-const storage = multer.diskStorage({
-  destination: (_req, _file, cb) => cb(null, UPLOADS_DIR),
-  filename: (_req, file, cb) => {
-    const extension = path.extname(file.originalname).toLowerCase();
-    cb(null, `${Date.now()}-${crypto.randomUUID()}${extension}`);
-  }
-});
 const allowedExtensions = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif']);
 const upload = multer({
-  storage,
+  storage: multer.memoryStorage(),
   limits: { fileSize: 5 * 1024 * 1024, files: 1 },
   fileFilter: (_req, file, cb) => {
     const extension = path.extname(file.originalname).toLowerCase();
@@ -131,8 +124,7 @@ function authenticateToken(req, res, next) {
   });
 }
 
-function hasValidImageSignature(filePath, mimeType) {
-  const buffer = fs.readFileSync(filePath);
+function hasValidImageSignature(buffer, mimeType) {
   if (mimeType === 'image/jpeg') return buffer.length > 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
   if (mimeType === 'image/png') return buffer.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
   if (mimeType === 'image/gif') return buffer.subarray(0, 6).toString('ascii').startsWith('GIF8');
@@ -144,28 +136,28 @@ function hasValidImageSignature(filePath, mimeType) {
    PUBLIC API ENDPOINTS
    ========================================================================== */
 
-app.get('/api/health', (_req, res) => {
+app.get('/api/health', async (_req, res) => {
   // Reading the database here makes the health check fail if persistent storage
   // is missing or the JSON file has become unreadable.
-  readDb();
+  await readDb();
   res.json({ status: 'ok' });
 });
 
 // Get Site Settings
-app.get('/api/settings', (req, res) => {
-  const db = readDb();
+app.get('/api/settings', async (req, res) => {
+  const db = await readDb();
   res.json(db.settings || {});
 });
 
 // Get About Page Data
-app.get('/api/about', (req, res) => {
-  const db = readDb();
+app.get('/api/about', async (req, res) => {
+  const db = await readDb();
   res.json(db.about || {});
 });
 
 // Get Public Projects
-app.get('/api/projects', (req, res) => {
-  const db = readDb();
+app.get('/api/projects', async (req, res) => {
+  const db = await readDb();
   let projects = db.projects || [];
   projects = projects.filter(p => p.is_published !== false);
   projects.sort((a, b) => (a.display_order || 0) - (b.display_order || 0));
@@ -177,16 +169,16 @@ app.get('/api/projects', (req, res) => {
 });
 
 // Get Single Project by Slug
-app.get('/api/projects/:slug', (req, res) => {
-  const db = readDb();
+app.get('/api/projects/:slug', async (req, res) => {
+  const db = await readDb();
   const project = (db.projects || []).find(p => (p.slug === req.params.slug || p.id === req.params.slug) && p.is_published !== false);
   if (!project) return res.status(404).json({ error: 'Project not found' });
   res.json(project);
 });
 
 // Get Public Experience
-app.get('/api/experience', (req, res) => {
-  const db = readDb();
+app.get('/api/experience', async (req, res) => {
+  const db = await readDb();
   let exp = db.experience || [];
   exp = exp.filter(e => e.is_published !== false);
   exp.sort((a, b) => (a.display_order || 0) - (b.display_order || 0));
@@ -194,8 +186,8 @@ app.get('/api/experience', (req, res) => {
 });
 
 // Get Public Skills
-app.get('/api/skills', (req, res) => {
-  const db = readDb();
+app.get('/api/skills', async (req, res) => {
+  const db = await readDb();
   let skills = db.skills || [];
   skills = skills.filter(s => s.is_active !== false);
   skills.sort((a, b) => (a.display_order || 0) - (b.display_order || 0));
@@ -204,8 +196,8 @@ app.get('/api/skills', (req, res) => {
 
 
 // Get Public Achievements
-app.get("/api/achievements", (req, res) => {
-  const db = readDb();
+app.get("/api/achievements", async (req, res) => {
+  const db = await readDb();
 
   let achievements = db.achievements || [];
 
@@ -223,8 +215,8 @@ app.get("/api/achievements", (req, res) => {
 
 
 // Get Public Gallery
-app.get('/api/gallery', (req, res) => {
-  const db = readDb();
+app.get('/api/gallery', async (req, res) => {
+  const db = await readDb();
   let items = db.gallery || [];
   items = items.filter(g => g.is_published !== false);
   items.sort((a, b) => (a.display_order || 0) - (b.display_order || 0));
@@ -232,7 +224,7 @@ app.get('/api/gallery', (req, res) => {
 });
 
 // Submit Contact Message
-app.post('/api/contact', contactRateLimit, (req, res) => {
+app.post('/api/contact', contactRateLimit, async (req, res) => {
   const { name, email, subject, message } = req.body || {};
   if (typeof name !== 'string' || typeof email !== 'string' || typeof message !== 'string' || !name.trim() || !email.trim() || !message.trim()) {
     return res.status(400).json({ error: 'Name, email, and message are required fields.' });
@@ -244,7 +236,7 @@ app.post('/api/contact', contactRateLimit, (req, res) => {
     return res.status(400).json({ error: 'Please provide a valid email address.' });
   }
 
-  const db = readDb();
+  const db = await readDb();
   if (!db.messages) db.messages = [];
 
   const newMessage = {
@@ -258,7 +250,7 @@ app.post('/api/contact', contactRateLimit, (req, res) => {
   };
 
   db.messages.unshift(newMessage);
-  writeDb(db);
+  await writeDb(db);
 
   res.status(201).json({ success: true, message: 'Thank you! Your message has been received.' });
 });
@@ -274,7 +266,7 @@ app.post('/api/auth/login', loginRateLimit, async (req, res) => {
     return res.status(400).json({ error: 'Email and password are required' });
   }
 
-  const db = readDb();
+  const db = await readDb();
   const admin = (db.admin_users || []).find(u => u.email.toLowerCase() === email.toLowerCase().trim());
   if (!admin) {
     return res.status(401).json({ error: 'Invalid credentials' });
@@ -293,7 +285,7 @@ app.post('/api/auth/login', loginRateLimit, async (req, res) => {
 });
 
 // Verify Token
-app.get('/api/auth/verify', authenticateToken, (req, res) => {
+app.get('/api/auth/verify', authenticateToken, async (req, res) => {
   res.json({ valid: true, user: req.user });
 });
 
@@ -302,8 +294,8 @@ app.get('/api/auth/verify', authenticateToken, (req, res) => {
    ========================================================================== */
 
 // Admin Dashboard Summary
-app.get('/api/admin/dashboard', authenticateToken, (req, res) => {
-  const db = readDb();
+app.get('/api/admin/dashboard', authenticateToken, async (req, res) => {
+  const db = await readDb();
   const projects = db.projects || [];
   const experience = db.experience || [];
   const skills = db.skills || [];
@@ -323,23 +315,45 @@ app.get('/api/admin/dashboard', authenticateToken, (req, res) => {
 });
 
 // Upload File API
-app.post('/api/admin/upload', authenticateToken, upload.single('image'), (req, res) => {
+app.post('/api/admin/upload', authenticateToken, upload.single('image'), async (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'No image file uploaded' });
-  if (!hasValidImageSignature(req.file.path, req.file.mimetype)) {
-    fs.rmSync(req.file.path, { force: true });
+  if (!hasValidImageSignature(req.file.buffer, req.file.mimetype)) {
     return res.status(400).json({ error: 'The uploaded file does not appear to be a valid image.' });
   }
-  res.status(201).json({ url: `/uploads/${req.file.filename}` });
+  if (!isPostgresEnabled) {
+    return res.status(503).json({ error: 'Persistent image storage is not configured. Set DATABASE_URL before uploading.' });
+  }
+  await readDb(); // Ensures the Neon tables exist before the first upload.
+  const id = generateId();
+  await getPool().query(
+    'INSERT INTO portfolio_uploads (id, content_type, original_name, data) VALUES ($1, $2, $3, $4)',
+    [id, req.file.mimetype, path.basename(req.file.originalname), req.file.buffer]
+  );
+  res.status(201).json({ url: `/api/uploads/${id}` });
+});
+
+// Uploaded images are stored in Neon, not Render's temporary filesystem.
+app.get('/api/uploads/:id', async (req, res) => {
+  if (!isPostgresEnabled) return res.status(404).end();
+  await readDb();
+  const { rows } = await getPool().query(
+    'SELECT content_type, data FROM portfolio_uploads WHERE id = $1',
+    [req.params.id]
+  );
+  if (!rows[0]) return res.status(404).json({ error: 'Image not found' });
+  res.setHeader('Content-Type', rows[0].content_type);
+  res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+  res.send(rows[0].data);
 });
 
 // Projects Management (Admin)
-app.get('/api/admin/projects', authenticateToken, (req, res) => {
-  const db = readDb();
+app.get('/api/admin/projects', authenticateToken, async (req, res) => {
+  const db = await readDb();
   res.json(db.projects || []);
 });
 
-app.post('/api/admin/projects', authenticateToken, (req, res) => {
-  const db = readDb();
+app.post('/api/admin/projects', authenticateToken, async (req, res) => {
+  const db = await readDb();
   if (!db.projects) db.projects = [];
 
   const newProject = {
@@ -368,12 +382,12 @@ app.post('/api/admin/projects', authenticateToken, (req, res) => {
   };
 
   db.projects.push(newProject);
-  writeDb(db);
+  await writeDb(db);
   res.status(201).json(newProject);
 });
 
-app.put('/api/admin/projects/:id', authenticateToken, (req, res) => {
-  const db = readDb();
+app.put('/api/admin/projects/:id', authenticateToken, async (req, res) => {
+  const db = await readDb();
   const index = (db.projects || []).findIndex(p => p.id === req.params.id);
   if (index === -1) return res.status(404).json({ error: 'Project not found' });
 
@@ -386,25 +400,25 @@ app.put('/api/admin/projects/:id', authenticateToken, (req, res) => {
   };
 
   db.projects[index] = updated;
-  writeDb(db);
+  await writeDb(db);
   res.json(updated);
 });
 
-app.delete('/api/admin/projects/:id', authenticateToken, (req, res) => {
-  const db = readDb();
+app.delete('/api/admin/projects/:id', authenticateToken, async (req, res) => {
+  const db = await readDb();
   db.projects = (db.projects || []).filter(p => p.id !== req.params.id);
-  writeDb(db);
+  await writeDb(db);
   res.json({ success: true });
 });
 
 // Experience Management (Admin)
-app.get('/api/admin/experience', authenticateToken, (req, res) => {
-  const db = readDb();
+app.get('/api/admin/experience', authenticateToken, async (req, res) => {
+  const db = await readDb();
   res.json(db.experience || []);
 });
 
-app.post('/api/admin/experience', authenticateToken, (req, res) => {
-  const db = readDb();
+app.post('/api/admin/experience', authenticateToken, async (req, res) => {
+  const db = await readDb();
   if (!db.experience) db.experience = [];
 
   const newExp = {
@@ -424,37 +438,37 @@ app.post('/api/admin/experience', authenticateToken, (req, res) => {
   };
 
   db.experience.push(newExp);
-  writeDb(db);
+  await writeDb(db);
   res.status(201).json(newExp);
 });
 
-app.put('/api/admin/experience/:id', authenticateToken, (req, res) => {
-  const db = readDb();
+app.put('/api/admin/experience/:id', authenticateToken, async (req, res) => {
+  const db = await readDb();
   const index = (db.experience || []).findIndex(e => e.id === req.params.id);
   if (index === -1) return res.status(404).json({ error: 'Experience entry not found' });
 
   const existing = db.experience[index];
   const updated = { ...existing, ...req.body };
   db.experience[index] = updated;
-  writeDb(db);
+  await writeDb(db);
   res.json(updated);
 });
 
-app.delete('/api/admin/experience/:id', authenticateToken, (req, res) => {
-  const db = readDb();
+app.delete('/api/admin/experience/:id', authenticateToken, async (req, res) => {
+  const db = await readDb();
   db.experience = (db.experience || []).filter(e => e.id !== req.params.id);
-  writeDb(db);
+  await writeDb(db);
   res.json({ success: true });
 });
 
 // Skills Management (Admin)
-app.get('/api/admin/skills', authenticateToken, (req, res) => {
-  const db = readDb();
+app.get('/api/admin/skills', authenticateToken, async (req, res) => {
+  const db = await readDb();
   res.json(db.skills || []);
 });
 
-app.post('/api/admin/skills', authenticateToken, (req, res) => {
-  const db = readDb();
+app.post('/api/admin/skills', authenticateToken, async (req, res) => {
+  const db = await readDb();
   if (!db.skills) db.skills = [];
 
   const newSkill = {
@@ -467,26 +481,26 @@ app.post('/api/admin/skills', authenticateToken, (req, res) => {
   };
 
   db.skills.push(newSkill);
-  writeDb(db);
+  await writeDb(db);
   res.status(201).json(newSkill);
 });
 
-app.put('/api/admin/skills/:id', authenticateToken, (req, res) => {
-  const db = readDb();
+app.put('/api/admin/skills/:id', authenticateToken, async (req, res) => {
+  const db = await readDb();
   const index = (db.skills || []).findIndex(s => s.id === req.params.id);
   if (index === -1) return res.status(404).json({ error: 'Skill not found' });
 
   const existing = db.skills[index];
   const updated = { ...existing, ...req.body };
   db.skills[index] = updated;
-  writeDb(db);
+  await writeDb(db);
   res.json(updated);
 });
 
-app.delete('/api/admin/skills/:id', authenticateToken, (req, res) => {
-  const db = readDb();
+app.delete('/api/admin/skills/:id', authenticateToken, async (req, res) => {
+  const db = await readDb();
   db.skills = (db.skills || []).filter(s => s.id !== req.params.id);
-  writeDb(db);
+  await writeDb(db);
   res.json({ success: true });
 });
 
@@ -496,14 +510,14 @@ app.delete('/api/admin/skills/:id', authenticateToken, (req, res) => {
 // ===============================
 
 // Get all achievements for admin
-app.get("/api/admin/achievements", authenticateToken, (req, res) => {
-  const db = readDb();
+app.get("/api/admin/achievements", authenticateToken, async (req, res) => {
+  const db = await readDb();
   res.json(db.achievements || []);
 });
 
 // Add achievement
-app.post("/api/admin/achievements", authenticateToken, (req, res) => {
-  const db = readDb();
+app.post("/api/admin/achievements", authenticateToken, async (req, res) => {
+  const db = await readDb();
 
   if (!db.achievements) {
     db.achievements = [];
@@ -523,14 +537,14 @@ app.post("/api/admin/achievements", authenticateToken, (req, res) => {
   };
 
   db.achievements.push(newAchievement);
-  writeDb(db);
+  await writeDb(db);
 
   res.status(201).json(newAchievement);
 });
 
 // Update achievement
-app.put("/api/admin/achievements/:id", authenticateToken, (req, res) => {
-  const db = readDb();
+app.put("/api/admin/achievements/:id", authenticateToken, async (req, res) => {
+  const db = await readDb();
 
   const index = (db.achievements || []).findIndex(
     (item) => item.id === req.params.id
@@ -555,20 +569,20 @@ app.put("/api/admin/achievements/:id", authenticateToken, (req, res) => {
   };
 
   db.achievements[index] = updated;
-  writeDb(db);
+  await writeDb(db);
 
   res.json(updated);
 });
 
 // Delete achievement
-app.delete("/api/admin/achievements/:id", authenticateToken, (req, res) => {
-  const db = readDb();
+app.delete("/api/admin/achievements/:id", authenticateToken, async (req, res) => {
+  const db = await readDb();
 
   db.achievements = (db.achievements || []).filter(
     (item) => item.id !== req.params.id
   );
 
-  writeDb(db);
+  await writeDb(db);
 
   res.json({ success: true });
 });
@@ -576,13 +590,13 @@ app.delete("/api/admin/achievements/:id", authenticateToken, (req, res) => {
 
 
 // Gallery Management (Admin)
-app.get('/api/admin/gallery', authenticateToken, (req, res) => {
-  const db = readDb();
+app.get('/api/admin/gallery', authenticateToken, async (req, res) => {
+  const db = await readDb();
   res.json(db.gallery || []);
 });
 
-app.post('/api/admin/gallery', authenticateToken, (req, res) => {
-  const db = readDb();
+app.post('/api/admin/gallery', authenticateToken, async (req, res) => {
+  const db = await readDb();
   if (!db.gallery) db.gallery = [];
 
   const newItem = {
@@ -596,65 +610,65 @@ app.post('/api/admin/gallery', authenticateToken, (req, res) => {
   };
 
   db.gallery.push(newItem);
-  writeDb(db);
+  await writeDb(db);
   res.status(201).json(newItem);
 });
 
-app.put('/api/admin/gallery/:id', authenticateToken, (req, res) => {
-  const db = readDb();
+app.put('/api/admin/gallery/:id', authenticateToken, async (req, res) => {
+  const db = await readDb();
   const index = (db.gallery || []).findIndex(g => g.id === req.params.id);
   if (index === -1) return res.status(404).json({ error: 'Gallery item not found' });
 
   const existing = db.gallery[index];
   const updated = { ...existing, ...req.body };
   db.gallery[index] = updated;
-  writeDb(db);
+  await writeDb(db);
   res.json(updated);
 });
 
-app.delete('/api/admin/gallery/:id', authenticateToken, (req, res) => {
-  const db = readDb();
+app.delete('/api/admin/gallery/:id', authenticateToken, async (req, res) => {
+  const db = await readDb();
   db.gallery = (db.gallery || []).filter(g => g.id !== req.params.id);
-  writeDb(db);
+  await writeDb(db);
   res.json({ success: true });
 });
 
 // About Management (Admin)
-app.put('/api/admin/about', authenticateToken, (req, res) => {
-  const db = readDb();
+app.put('/api/admin/about', authenticateToken, async (req, res) => {
+  const db = await readDb();
   db.about = { ...db.about, ...req.body };
-  writeDb(db);
+  await writeDb(db);
   res.json(db.about);
 });
 
 // Settings Management (Admin)
-app.put('/api/admin/settings', authenticateToken, (req, res) => {
-  const db = readDb();
+app.put('/api/admin/settings', authenticateToken, async (req, res) => {
+  const db = await readDb();
   db.settings = { ...db.settings, ...req.body };
-  writeDb(db);
+  await writeDb(db);
   res.json(db.settings);
 });
 
 // Messages Management (Admin)
-app.get('/api/admin/messages', authenticateToken, (req, res) => {
-  const db = readDb();
+app.get('/api/admin/messages', authenticateToken, async (req, res) => {
+  const db = await readDb();
   res.json(db.messages || []);
 });
 
-app.patch('/api/admin/messages/:id/read', authenticateToken, (req, res) => {
-  const db = readDb();
+app.patch('/api/admin/messages/:id/read', authenticateToken, async (req, res) => {
+  const db = await readDb();
   const index = (db.messages || []).findIndex(m => m.id === req.params.id);
   if (index === -1) return res.status(404).json({ error: 'Message not found' });
 
   db.messages[index].is_read = req.body.is_read ?? true;
-  writeDb(db);
+  await writeDb(db);
   res.json(db.messages[index]);
 });
 
-app.delete('/api/admin/messages/:id', authenticateToken, (req, res) => {
-  const db = readDb();
+app.delete('/api/admin/messages/:id', authenticateToken, async (req, res) => {
+  const db = await readDb();
   db.messages = (db.messages || []).filter(m => m.id !== req.params.id);
-  writeDb(db);
+  await writeDb(db);
   res.json({ success: true });
 });
 
