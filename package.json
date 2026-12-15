@@ -13,9 +13,9 @@
     "start": "node backend/server.js",
     "seed": "node backend/seed.js",
     "admin:create": "node backend/create-admin.js",
-    "check": "node --check backend/server.js && node --check backend/db.js && node --check backend/seed.js && node --check backend/create-admin.js && node --check backend/migrate-data.js",
+    "check": "node --check backend/server.js && node --check backend/db.js && node --check backend/seed.js && node --check backend/create-admin.js && node --check backend/migrate-json-to-postgres.js",
     "test": "node --test backend/*.test.js",
-    "data:migrate": "node backend/migrate-data.js"
+    "data:migrate": "node backend/migrate-json-to-postgres.js"
   },
   "dependencies": {
     "bcrypt": "^6.0.0",
