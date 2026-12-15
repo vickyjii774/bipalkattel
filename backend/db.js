@@ -128,7 +128,7 @@ export function writeDb(data) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
   const temporaryFile = `${DB_FILE}.${process.pid}.${Date.now()}.tmp`;
   try {
-    fs.writeFileSync(temporaryFile, `${JSON.stringify(data, null, 2)}\\n`, { encoding: 'utf8', mode: 0o600 });
+    fs.writeFileSync(temporaryFile, `${JSON.stringify(data, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
     fs.renameSync(temporaryFile, DB_FILE);
     return true;
   } catch (error) {
