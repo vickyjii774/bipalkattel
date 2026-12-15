@@ -323,6 +323,7 @@ app.post('/api/admin/upload', authenticateToken, upload.single('image'), async (
   if (!isPostgresEnabled) {
     return res.status(503).json({ error: 'Persistent image storage is not configured. Set DATABASE_URL before uploading.' });
   }
+  await readDb(); // Ensures the Neon tables exist before the first upload.
   const id = generateId();
   await getPool().query(
     'INSERT INTO portfolio_uploads (id, content_type, original_name, data) VALUES ($1, $2, $3, $4)',
@@ -334,6 +335,7 @@ app.post('/api/admin/upload', authenticateToken, upload.single('image'), async (
 // Uploaded images are stored in Neon, not Render's temporary filesystem.
 app.get('/api/uploads/:id', async (req, res) => {
   if (!isPostgresEnabled) return res.status(404).end();
+  await readDb();
   const { rows } = await getPool().query(
     'SELECT content_type, data FROM portfolio_uploads WHERE id = $1',
     [req.params.id]
