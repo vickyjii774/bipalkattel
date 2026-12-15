@@ -20,7 +20,7 @@ if (password.length < 12) {
 
 console.log('ADMIN SCRIPT DATABASE:', DB_FILE);
 
-const db = readDb();
+const db = await readDb();
 db.admin_users ||= [];
 const existing = db.admin_users.find((admin) => admin.email?.toLowerCase() === email);
 const admin = {
@@ -39,4 +39,4 @@ if (existing) {
   db.admin_users.push(admin);
   console.log(`Admin account created for ${email}.`);
 }
-writeDb(db);
+await writeDb(db);
